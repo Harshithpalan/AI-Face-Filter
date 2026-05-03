@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FaceFilter — Live AR Camera</title>
+<script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Syne:wght@400;700;800&family=Space+Mono:wght@400;700&display=swap');
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #050508;
+    --surface: rgba(19, 19, 26, 0.7);
+    --surface2: rgba(28, 28, 40, 0.8);
+    --accent: #00f5c4;
+    --accent2: #ff3cac;
+    --accent3: #ffd600;
+    --text: #f0f0f0;
+    --muted: #71718a;
+    --border: rgba(255, 255, 255, 0.1);
+    --glow: rgba(0, 245, 196, 0.3);
+  }
+
+  body {
+    background: radial-gradient(circle at 50% 50%, #0a0a15 0%, #050508 100%);
+    color: var(--text);
+    font-family: 'Space Mono', monospace;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    overflow-x: hidden;
+  }
+
+  /* Animated background glow */
+  body::after {
+    content: '';
+    position: fixed;
+    top: -50%; left: -50%;
+    width: 200%; height: 200%;
+    background: radial-gradient(circle at center, var(--glow) 0%, transparent 50%);
+    opacity: 0.1;
+    pointer-events: none;
+    animation: pulse 10s infinite alternate;
+    z-index: -1;
+  }
+
+  @keyframes pulse {
+    0% { transform: scale(1) translate(0, 0); }
+    100% { transform: scale(1.1) translate(2%, 2%); }
+  }
+
+  /* Scanline overlay */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,245,196,0.015) 2px,
+      rgba(0,245,196,0.015) 4px
+    );
+    pointer-events: none;
+    z-index: 999;
+  }
+
+  header {
+    width: 100%;
+    max-width: 960px;
+    padding: 1.5rem 2rem 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .logo {
+    font-family: 'Syne', sans-serif;
+    font-weight: 800;
+    font-size: 1.6rem;
+    letter-spacing: -0.02em;
+  }
+  .logo span { color: var(--accent); }
+
+  .status-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.7rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 6px 14px;
+    border-radius: 999px;
+  }
+  .status-pill .dot {
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: background 0.3s;
+  }
+  .status-pill.live .dot { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+  .status-pill.live { color: var(--accent); border-color: var(--accent); }
+
+  main {
+    width: 100%;
+    max-width: 960px;
+    padding: 1.5rem 2rem 3rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1.5rem;
+  }
+
+  .cam-wrapper {
+    position: relative;
+    width: 100%;
+    max-width: 720px;
+    aspect-ratio: 4/3;
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    overflow: hidden;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.5), 0 0 20px rgba(0, 245, 196, 0.05);
+    backdrop-filter: blur(5px);
+    animation: fadeIn 1s ease-out;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(20px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  #video { display: none; }
+
+  #canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    border-radius: 12px;
+    transform: scaleX(-1); /* mirror */
+  }
+
+  .corner { position: absolute; width: 20px; height: 20px; }
+  .corner.tl { top: 12px; left: 12px; border-top: 2px solid var(--accent); border-left: 2px solid var(--accent); }
+  .corner.tr { top: 12px; right: 12px; border-top: 2px solid var(--accent); border-right: 2px solid var(--accent); }
+  .corner.bl { bottom: 12px; left: 12px; border-bottom: 2px solid var(--accent); border-left: 2px solid var(--accent); }
+  .corner.br { bottom: 12px; right: 12px; border-bottom: 2px solid var(--accent); border-right: 2px solid var(--accent); }
+
+  .overlay-info {
+    position: absolute;
+    bottom: 16px;
+    left: 16px;
+    font-size: 0.65rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    opacity: 0.7;
+  }
+
+  #loading-screen {
+    position: absolute;
+    inset: 0;
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    border-radius: 12px;
+    z-index: 10;
+  }
+  #loading-screen p {
+    font-size: 0.75rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .loader-bar {
+    width: 180px; height: 2px;
+    background: var(--border);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .loader-fill {
+    height: 100%;
+    background: var(--accent);
+    width: 0%;
+    animation: load 2.5s ease forwards;
+  }
+  @keyframes load { to { width: 100%; } }
+
+  /* Filter palette */
+  .panel-label {
+    font-family: 'Syne', sans-serif;
+    font-size: 0.7rem;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--muted);
+    align-self: flex-start;
+    margin-bottom: -0.5rem;
+  }
+
+  .filter-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 10px;
+    width: 100%;
+    max-width: 720px;
+  }
+
+  .filter-btn {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 8px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    font-family: 'Space Mono', monospace;
+    color: var(--text);
+    font-size: 0.7rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    backdrop-filter: blur(10px);
+  }
+  .filter-btn:hover { 
+    border-color: var(--accent); 
+    background: var(--surface2); 
+    transform: translateY(-4px);
+    box-shadow: 0 10px 20px rgba(0, 245, 196, 0.1);
+  }
+  .filter-btn.active { 
+    border-color: var(--accent); 
+    background: var(--surface2); 
+    color: var(--accent);
+    box-shadow: 0 0 15px rgba(0, 245, 196, 0.2);
+  }
+  .filter-btn .icon { font-size: 1.6rem; line-height: 1; }
+
+  .controls-row {
+    display: flex;
+    gap: 10px;
+    width: 100%;
+    max-width: 720px;
+  }
+
+  .ctrl-btn {
+    flex: 1;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    color: var(--muted);
+    font-family: 'Space Mono', monospace;
+    font-size: 0.7rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  .ctrl-btn:hover { border-color: var(--text); color: var(--text); }
+  .ctrl-btn.snap { border-color: var(--accent2); color: var(--accent2); }
+  .ctrl-btn.snap:hover { background: var(--accent2); color: #fff; }
+
+  .snapshot-strip {
+    display: flex;
+    gap: 8px;
+    width: 100%;
+    max-width: 720px;
+    flex-wrap: wrap;
+  }
+  .snapshot-strip img {
+    width: 90px;
+    height: 68px;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: border-color 0.2s;
+  }
+  .snapshot-strip img:hover { border-color: var(--accent); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">Face<span>Filter</span></div>
+  <div class="status-pill" id="status-pill">
+    <div class="dot"></div>
+    <span id="status-text">Loading</span>
+  </div>
+</header>
+
+<main>
+  <div class="cam-wrapper">
+    <video id="video" autoplay muted playsinline></video>
+    <canvas id="canvas"></canvas>
+    <div class="corner tl"></div>
+    <div class="corner tr"></div>
+    <div class="corner bl"></div>
+    <div class="corner br"></div>
+    <div class="overlay-info" id="overlay-info">Initializing…</div>
+    <div id="loading-screen">
+      <p>Loading AI models</p>
+      <div class="loader-bar"><div class="loader-fill"></div></div>
+    </div>
+  </div>
+
+  <p class="panel-label">Choose a filter</p>
+  <div class="filter-grid" id="filter-grid">
+    <button class="filter-btn active" data-filter="none"><span class="icon">🎥</span>No filter</button>
+    <button class="filter-btn" data-filter="sunglasses"><span class="icon">🕶️</span>Sunglasses</button>
+    <button class="filter-btn" data-filter="hat"><span class="icon">🎩</span>Top hat</button>
+    <button class="filter-btn" data-filter="crown"><span class="icon">👑</span>Crown</button>
+    <button class="filter-btn" data-filter="mustache"><span class="icon">👨</span>Mustache</button>
+    <button class="filter-btn" data-filter="clown"><span class="icon">🤡</span>Clown nose</button>
+    <button class="filter-btn" data-filter="halo"><span class="icon">😇</span>Halo</button>
+    <button class="filter-btn" data-filter="horns"><span class="icon">😈</span>Devil horns</button>
+    <button class="filter-btn" data-filter="cat"><span class="icon">🐱</span>Cat ears</button>
+    <button class="filter-btn" data-filter="glitch"><span class="icon">📺</span>Glitch</button>
+    <button class="filter-btn" data-filter="neon"><span class="icon">💡</span>Neon glow</button>
+    <button class="filter-btn" data-filter="pixelate"><span class="icon">🎮</span>Pixelate</button>
+  </div>
+
+  <div class="controls-row">
+    <button class="ctrl-btn snap" id="snap-btn">📸 Snapshot</button>
+    <button class="ctrl-btn" id="mirror-btn">↔ Mirror</button>
+    <button class="ctrl-btn" id="debug-btn">⬡ Landmarks</button>
+  </div>
+
+  <div class="snapshot-strip" id="snap-strip"></div>
+</main>
+
+<script>
+const MODEL_URL = './models';
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statusPill = document.getElementById('status-pill');
+const statusText = document.getElementById('status-text');
+const overlayInfo = document.getElementById('overlay-info');
+const loadingScreen = document.getElementById('loading-screen');
+
+let currentFilter = 'none';
+let mirrored = true;
+let showLandmarks = false;
+let lastDetection = null;
+let animFrame;
+
+// --- Setup ---
+async function init() {
+  console.log('Initializing AI models from:', MODEL_URL);
+  try {
+    await Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+      faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODEL_URL),
+    ]);
+    console.log('Models loaded successfully');
+  } catch (err) {
+    console.error('Failed to load models:', err);
+    throw err;
+  }
+
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
+  video.srcObject = stream;
+  await new Promise(r => video.onloadedmetadata = r);
+  video.play();
+
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+
+  loadingScreen.style.display = 'none';
+  statusPill.classList.add('live');
+  statusText.textContent = 'Live';
+  overlayInfo.textContent = 'AI · 68-pt landmarks';
+
+  loop();
+}
+
+// --- Main loop ---
+async function loop() {
+  if (video.readyState === 4) {
+    // Draw video
+    ctx.save();
+    if (mirrored) { ctx.translate(canvas.width, 0); ctx.scale(-1, 1); }
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx.restore();
+
+    // Apply non-face filters first
+    if (currentFilter === 'glitch') applyGlitch();
+    if (currentFilter === 'pixelate') applyPixelate();
+    if (currentFilter === 'neon') applyNeon();
+
+    // Face detection every 3 frames for perf
+    if (!loop._fc) loop._fc = 0;
+    loop._fc++;
+    if (loop._fc % 3 === 0) {
+      lastDetection = await faceapi
+        .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 }))
+        .withFaceLandmarks(true);
+      
+      if (lastDetection) {
+        if (!loop._detectedOnce) {
+          console.log('First face detected:', lastDetection);
+          loop._detectedOnce = true;
+        }
+      }
+    }
+
+    if (lastDetection) {
+      const lm = lastDetection.landmarks;
+      const pts = lm.positions;
+
+      // Mirror landmark coords
+      const mp = pts.map(p => ({
+        x: mirrored ? canvas.width - p.x : p.x,
+        y: p.y
+      }));
+
+      if (showLandmarks) drawLandmarks(mp);
+      drawFilter(mp, lastDetection.detection.box);
+    }
+  }
+  animFrame = requestAnimationFrame(loop);
+}
+
+function drawLandmarks(pts) {
+  ctx.fillStyle = '#00f5c4';
+  pts.forEach(p => {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+// --- Landmark helpers ---
+// face-api 68-pt: jaw 0-16, eyebrow-R 17-21, eyebrow-L 22-26
+// nose 27-35, eye-R 36-41, eye-L 42-47, mouth 48-67
+function midpoint(a, b) { return { x: (a.x+b.x)/2, y: (a.y+b.y)/2 }; }
+function dist(a, b) { return Math.hypot(a.x-b.x, a.y-b.y); }
+
+function drawFilter(pts, box) {
+  switch (currentFilter) {
+    case 'sunglasses':   drawSunglasses(pts); break;
+    case 'hat':          drawHat(pts); break;
+    case 'crown':        drawCrown(pts); break;
+    case 'mustache':     drawMustache(pts); break;
+    case 'clown':        drawClownNose(pts); break;
+    case 'halo':         drawHalo(pts); break;
+    case 'horns':        drawHorns(pts); break;
+    case 'cat':          drawCatEars(pts); break;
+  }
+}
+
+function drawSunglasses(pts) {
+  const eyeR = { left: pts[36], right: pts[39], top: pts[37], bot: pts[41] };
+  const eyeL = { left: pts[42], right: pts[45], top: pts[43], bot: pts[47] };
+  const eyeW = dist(eyeR.left, eyeR.right) * 1.5;
+  const eyeH = eyeW * 0.55;
+  const bridgeX1 = eyeR.right.x;
+  const bridgeX2 = eyeL.left.x;
+  const bridgeY = midpoint(pts[36], pts[45]).y;
+  const cy_R = midpoint(eyeR.left, eyeR.right).y + eyeH * 0.05;
+  const cy_L = midpoint(eyeL.left, eyeL.right).y + eyeH * 0.05;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.strokeStyle = '#1a1a1a';
+  ctx.lineWidth = 3;
+
+  // Right lens
+  roundRect(ctx, midpoint(eyeR.left, eyeR.right).x - eyeW/2, cy_R - eyeH/2, eyeW, eyeH, eyeH/2);
+  ctx.fill(); ctx.stroke();
+  // Left lens
+  roundRect(ctx, midpoint(eyeL.left, eyeL.right).x - eyeW/2, cy_L - eyeH/2, eyeW, eyeH, eyeH/2);
+  ctx.fill(); ctx.stroke();
+
+  // Tinted glare
+  ctx.fillStyle = 'rgba(0,245,196,0.12)';
+  roundRect(ctx, midpoint(eyeR.left, eyeR.right).x - eyeW/2, cy_R - eyeH/2, eyeW, eyeH, eyeH/2);
+  ctx.fill();
+  roundRect(ctx, midpoint(eyeL.left, eyeL.right).x - eyeW/2, cy_L - eyeH/2, eyeW, eyeH, eyeH/2);
+  ctx.fill();
+
+  // Bridge
+  ctx.beginPath();
+  ctx.strokeStyle = '#333';
+  ctx.lineWidth = 2;
+  ctx.moveTo(bridgeX1, bridgeY);
+  ctx.lineTo(bridgeX2, bridgeY);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawHat(pts) {
+  const topHead = pts[19]; // brow midpoint approx
+  const jaw0 = pts[0], jaw16 = pts[16];
+  const faceW = dist(jaw0, jaw16);
+  const hatW = faceW * 1.1;
+  const brimW = faceW * 1.4;
+  const brimH = faceW * 0.08;
+  const hatH = faceW * 0.8;
+  const cx = midpoint(jaw0, jaw16).x;
+  const brimY = topHead.y - faceW * 0.12;
+  const hatTop = brimY - hatH;
+
+  ctx.save();
+  ctx.fillStyle = '#111';
+  ctx.strokeStyle = '#333';
+  ctx.lineWidth = 2;
+
+  // Hat body
+  ctx.fillRect(cx - hatW/2, hatTop, hatW, hatH);
+  ctx.strokeRect(cx - hatW/2, hatTop, hatW, hatH);
+
+  // Brim
+  ctx.fillStyle = '#0d0d0d';
+  roundRect(ctx, cx - brimW/2, brimY - brimH/2, brimW, brimH, brimH/2);
+  ctx.fill(); ctx.stroke();
+
+  // Band
+  ctx.fillStyle = '#00f5c4';
+  ctx.fillRect(cx - hatW/2, brimY - brimH * 3, hatW, brimH * 0.9);
+  ctx.restore();
+}
+
+function drawCrown(pts) {
+  const topHead = pts[19];
+  const jaw0 = pts[0], jaw16 = pts[16];
+  const faceW = dist(jaw0, jaw16);
+  const cx = midpoint(jaw0, jaw16).x;
+  const baseY = topHead.y - faceW * 0.05;
+  const crownH = faceW * 0.45;
+  const crownW = faceW * 1.05;
+
+  ctx.save();
+  const gradient = ctx.createLinearGradient(cx - crownW/2, baseY - crownH, cx + crownW/2, baseY);
+  gradient.addColorStop(0, '#ffd600');
+  gradient.addColorStop(1, '#ff8c00');
+  ctx.fillStyle = gradient;
+  ctx.strokeStyle = '#e6a800';
+  ctx.lineWidth = 2;
+
+  ctx.beginPath();
+  const l = cx - crownW/2, r = cx + crownW/2, top = baseY - crownH;
+  ctx.moveTo(l, baseY);
+  ctx.lineTo(l, top + crownH * 0.4);
+  ctx.lineTo(l + crownW * 0.2, top + crownH * 0.7);
+  ctx.lineTo(cx - crownW * 0.1, top);
+  ctx.lineTo(cx, top + crownH * 0.35);
+  ctx.lineTo(cx + crownW * 0.1, top);
+  ctx.lineTo(r - crownW * 0.2, top + crownH * 0.7);
+  ctx.lineTo(r, top + crownH * 0.4);
+  ctx.lineTo(r, baseY);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+
+  // Gems
+  const gems = [
+    { x: cx, y: baseY - crownH * 0.65, c: '#ff3cac' },
+    { x: l + crownW*0.18, y: baseY - crownH * 0.5, c: '#00f5c4' },
+    { x: r - crownW*0.18, y: baseY - crownH * 0.5, c: '#00f5c4' },
+  ];
+  gems.forEach(g => {
+    ctx.beginPath();
+    ctx.arc(g.x, g.y, faceW * 0.035, 0, Math.PI * 2);
+    ctx.fillStyle = g.c;
+    ctx.fill();
+  });
+  ctx.restore();
+}
+
+function drawMustache(pts) {
+  const noseTip = pts[33];
+  const mouthL = pts[48], mouthR = pts[54];
+  const cx = noseTip.x;
+  const my = noseTip.y + (mouthL.y - noseTip.y) * 0.45;
+  const mw = dist(mouthL, mouthR) * 0.85;
+
+  ctx.save();
+  ctx.fillStyle = '#2a1a0a';
+  ctx.beginPath();
+  // Left curl
+  ctx.moveTo(cx, my);
+  ctx.bezierCurveTo(cx - mw*0.1, my - mw*0.25, cx - mw*0.45, my - mw*0.35, cx - mw*0.65, my);
+  ctx.bezierCurveTo(cx - mw*0.5, my + mw*0.2, cx - mw*0.2, my + mw*0.15, cx, my + mw*0.08);
+  // Right curl
+  ctx.bezierCurveTo(cx + mw*0.2, my + mw*0.15, cx + mw*0.5, my + mw*0.2, cx + mw*0.65, my);
+  ctx.bezierCurveTo(cx + mw*0.45, my - mw*0.35, cx + mw*0.1, my - mw*0.25, cx, my);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawClownNose(pts) {
+  const noseTip = pts[30];
+  const jaw0 = pts[0], jaw16 = pts[16];
+  const r = dist(jaw0, jaw16) * 0.08;
+  ctx.save();
+  const grad = ctx.createRadialGradient(noseTip.x - r*0.3, noseTip.y - r*0.3, r*0.1, noseTip.x, noseTip.y, r);
+  grad.addColorStop(0, '#ff6b6b');
+  grad.addColorStop(1, '#cc0000');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(noseTip.x, noseTip.y, r, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawHalo(pts) {
+  const topHead = pts[19];
+  const jaw0 = pts[0], jaw16 = pts[16];
+  const faceW = dist(jaw0, jaw16);
+  const cx = midpoint(jaw0, jaw16).x;
+  const cy = topHead.y - faceW * 0.22;
+  const rx = faceW * 0.38, ry = faceW * 0.09;
+  const t = Date.now() / 1000;
+  const bob = Math.sin(t * 2) * 4;
+
+  ctx.save();
+  ctx.strokeStyle = '#ffd600';
+  ctx.shadowColor = '#ffd600';
+  ctx.shadowBlur = 18;
+  ctx.lineWidth = faceW * 0.045;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + bob, rx, ry, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawHorns(pts) {
+  const topHead = pts[19];
+  const jaw0 = pts[0], jaw16 = pts[16];
+  const faceW = dist(jaw0, jaw16);
+  const cx = midpoint(jaw0, jaw16).x;
+  const baseY = topHead.y - faceW * 0.05;
+  const hornH = faceW * 0.5;
+  const spread = faceW * 0.28;
+
+  ctx.save();
+  [[cx - spread, -0.15], [cx + spread, 0.15]].forEach(([hx, lean]) => {
+    const grad = ctx.createLinearGradient(hx, baseY, hx + lean * hornH, baseY - hornH);
+    grad.addColorStop(0, '#8b0000');
+    grad.addColorStop(1, '#cc0000');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(hx - faceW*0.1, baseY);
+    ctx.quadraticCurveTo(hx, baseY - hornH * 0.5, hx + lean * hornH * 0.8, baseY - hornH);
+    ctx.quadraticCurveTo(hx + lean * hornH * 0.3, baseY - hornH * 0.5, hx + faceW*0.1, baseY);
+    ctx.closePath();
+    ctx.fill();
+  });
+  ctx.restore();
+}
+
+function drawCatEars(pts) {
+  const topHead = pts[19];
+  const jaw0 = pts[0], jaw16 = pts[16];
+  const faceW = dist(jaw0, jaw16);
+  const cx = midpoint(jaw0, jaw16).x;
+  const baseY = topHead.y - faceW * 0.02;
+  const earH = faceW * 0.45;
+  const spread = faceW * 0.32;
+
+  [[cx - spread, -1], [cx + spread, 1]].forEach(([ex, dir]) => {
+    ctx.save();
+    ctx.fillStyle = '#1a1a2e';
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(ex - faceW*0.12, baseY);
+    ctx.lineTo(ex + dir*faceW*0.04, baseY - earH);
+    ctx.lineTo(ex + faceW*0.12, baseY);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+
+    // Inner ear
+    ctx.fillStyle = '#ff3cac';
+    ctx.beginPath();
+    ctx.moveTo(ex - faceW*0.07, baseY - faceW*0.05);
+    ctx.lineTo(ex + dir*faceW*0.02, baseY - earH * 0.75);
+    ctx.lineTo(ex + faceW*0.07, baseY - faceW*0.05);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+// --- Image filters ---
+function applyGlitch() {
+  const t = Date.now();
+  if (Math.random() > 0.4) return;
+  const sliceH = Math.random() * 30 + 5;
+  const sliceY = Math.random() * canvas.height;
+  const shift = (Math.random() - 0.5) * 40;
+  const imgData = ctx.getImageData(0, sliceY, canvas.width, sliceH);
+  ctx.putImageData(imgData, shift, sliceY);
+  // Color channels
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  ctx.fillStyle = 'rgba(255,0,100,0.08)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.restore();
+}
+
+function applyPixelate() {
+  const size = 12;
+  const w = canvas.width, h = canvas.height;
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  const tmp = document.createElement('canvas');
+  tmp.width = Math.floor(w / size);
+  tmp.height = Math.floor(h / size);
+  tmp.getContext('2d').drawImage(canvas, 0, 0, tmp.width, tmp.height);
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(tmp, 0, 0, w, h);
+  ctx.restore();
+}
+
+function applyNeon() {
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  const grad = ctx.createRadialGradient(canvas.width/2, canvas.height/2, 10, canvas.width/2, canvas.height/2, canvas.width*0.6);
+  grad.addColorStop(0, 'rgba(0,245,196,0.0)');
+  grad.addColorStop(1, 'rgba(0,245,196,0.18)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.restore();
+}
+
+// --- Utility ---
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// --- UI events ---
+document.getElementById('filter-grid').addEventListener('click', e => {
+  const btn = e.target.closest('.filter-btn');
+  if (!btn) return;
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  currentFilter = btn.dataset.filter;
+});
+
+document.getElementById('mirror-btn').addEventListener('click', () => {
+  mirrored = !mirrored;
+});
+
+document.getElementById('debug-btn').addEventListener('click', () => {
+  showLandmarks = !showLandmarks;
+  document.getElementById('debug-btn').style.color = showLandmarks ? '#00f5c4' : '';
+  document.getElementById('debug-btn').style.borderColor = showLandmarks ? '#00f5c4' : '';
+});
+
+document.getElementById('snap-btn').addEventListener('click', () => {
+  const snap = document.createElement('canvas');
+  snap.width = canvas.width; snap.height = canvas.height;
+  snap.getContext('2d').drawImage(canvas, 0, 0);
+  const img = document.createElement('img');
+  img.src = snap.toDataURL('image/png');
+  img.title = 'Click to download';
+  img.addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = img.src;
+    a.download = `facefilter_${Date.now()}.png`;
+    a.click();
+  });
+  const strip = document.getElementById('snap-strip');
+  strip.prepend(img);
+  if (strip.children.length > 8) strip.lastChild.remove();
+});
+
+// --- Boot ---
+window.addEventListener('load', async () => {
+  try {
+    await init();
+  } catch (err) {
+    document.getElementById('loading-screen').innerHTML =
+      `<p style="color:#ff3cac">Error: ${err.message}</p><p style="color:var(--muted);margin-top:8px;font-size:0.65rem">Allow camera access and try again</p>`;
+  }
+});
+</script>
+</body>
+</html>
